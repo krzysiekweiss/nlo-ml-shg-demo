@@ -1,0 +1,47 @@
+name: Predict NCS
+description: Predict crystal noncentrosymmetry from a chemical formula.
+title: '[Predict NCS] '
+labels:
+  - prediction
+body:
+  - type: markdown
+    attributes:
+      value: Your formula and the prediction comment will be public.
+  - type: input
+    id: formula
+    attributes:
+      label: Chemical formula
+      placeholder: LiNbO3
+    validations:
+      required: true
+  - type: dropdown
+    id: dataset
+    attributes:
+      label: Training database
+      options:
+        - mp
+        - cod
+      default: 0
+    validations:
+      required: true
+  - type: dropdown
+    id: domain
+    attributes:
+      label: Chemical domain
+      options:
+        - inorganic
+        - organic
+        - metal-organic
+      default: 0
+    validations:
+      required: true
+  - type: dropdown
+    id: model
+    attributes:
+      label: Learning algorithm
+      options:
+        - lgbm
+        - rf
+      default: 0
+    validations:
+      required: true
