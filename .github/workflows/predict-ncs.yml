@@ -10,6 +10,7 @@ env:
   SOURCE_REPOSITORY: krzysiekweiss/nlo-ml-shg-reproducibility
   SOURCE_COMMIT: '9f30e7794139d2c5bfcb2a6efe21a4c386e0a961'
   MODEL_RELEASE: paper-v2-models-v1
+  RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
 jobs:
   predict:
@@ -99,15 +100,68 @@ jobs:
               print(f"class={prediction['predicted_class']}", file=output)
           PY
 
+  progress:
+    if: contains(github.event.issue.labels.*.name, 'prediction')
+    runs-on: ubuntu-latest
+    timeout-minutes: 11
+    permissions:
+      actions: read
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      ISSUE_NUMBER: ${{ github.event.issue.number }}
+    outputs:
+      comment_id: ${{ steps.comment.outputs.comment_id }}
+    steps:
+      - name: Post the initial status
+        id: comment
+        run: |
+          body=$(printf '**Waiting for prediction to start**\n\n[View the workflow run](%s)\n' "$RUN_URL")
+          comment_id=$(gh api --method POST "repos/$GITHUB_REPOSITORY/issues/$ISSUE_NUMBER/comments" \
+            -f body="$body" --jq '.id')
+          printf 'comment_id=%s\n' "$comment_id" >> "$GITHUB_OUTPUT"
+      - name: Update the prediction status
+        env:
+          COMMENT_ID: ${{ steps.comment.outputs.comment_id }}
+        run: |
+          last_status=''
+          while true; do
+            status=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/jobs" --jq '
+              def started:
+                .status == "in_progress" or (.status == "completed" and .conclusion == "success");
+              .jobs[] | select(.name == "predict")
+              | if .status == "completed" then "complete"
+                elif any(.steps[]?; .name == "Predict noncentrosymmetry" and started) then
+                  "Running the prediction"
+                elif any(.steps[]?; .name == "Install inference dependencies" and started) then
+                  "Installing inference dependencies"
+                elif any(.steps[]?; .name == "Download the selected model" and started) then
+                  "Downloading the selected model"
+                elif .status == "in_progress" then "Preparing the environment"
+                else empty end
+            ')
+            if [[ "$status" == "complete" ]]; then
+              break
+            fi
+            if [[ -n "$status" && "$status" != "$last_status" ]]; then
+              body=$(printf '**%s**\n\n[View the workflow run](%s)\n' "$status" "$RUN_URL")
+              gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT_ID" \
+                -f body="$body" --silent
+              last_status=$status
+            fi
+            sleep 5
+          done
+
   reply:
     if: ${{ always() && needs.predict.result != 'skipped' }}
-    needs: predict
+    needs: [predict, progress]
     runs-on: ubuntu-latest
     permissions:
       issues: write
     env:
       GH_TOKEN: ${{ github.token }}
       ISSUE_NUMBER: ${{ github.event.issue.number }}
+      COMMENT_ID: ${{ needs.progress.outputs.comment_id }}
       PREDICTION_STATUS: ${{ needs.predict.result }}
       NCS_PROBABILITY: ${{ needs.predict.outputs.probability }}
       PREDICTED_CLASS: ${{ needs.predict.outputs.class }}
@@ -116,11 +170,18 @@ jobs:
         run: |
           {
             if [[ "$PREDICTION_STATUS" == "success" ]]; then
+              printf '**Prediction complete**\n\n'
               printf '**Estimated NCS probability %s%%**\n\nThe predicted class is `%s` at the threshold of 0.5.\n' \
                 "$NCS_PROBABILITY" "$PREDICTED_CLASS"
             else
+              printf '**Prediction failed**\n\n'
               printf 'The prediction could not be completed. Check the formula, model options and workflow log.\n'
             fi
-            printf '\n[View the workflow run](%s)\n' "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            printf '\n[View the workflow run](%s)\n' "$RUN_URL"
           } > comment.md
-          gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file comment.md
+          if [[ -n "$COMMENT_ID" ]]; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$COMMENT_ID" \
+              -F body=@comment.md --silent
+          else
+            gh issue comment "$ISSUE_NUMBER" --repo "$GITHUB_REPOSITORY" --body-file comment.md
+          fi
